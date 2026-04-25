@@ -1,35 +1,32 @@
 import mongoose from "mongoose";
-mongoose.set("debug", true);
+import Role from "../models/Role.js";
+import { ensureDefaultRoles } from "../utils/roleUtils.js";
+import { log } from "../utils/logger.js";
+mongoose.set("debug", false);
 
 const connectDB = async () => {
   try {
     mongoose.connection.on("error", (err) => {
-      console.error("MongoDB error:", err);
+      log("ERROR", `❗ ${err.message}`);
     });
 
     mongoose.connection.once("open", async () => {
-      console.log("MongoDB connection verified");
-
       try {
-        const collections = await mongoose.connection.db.listCollections().toArray();
-
-        console.log("Connected DB:", mongoose.connection.name);
-        console.log("DEBUG ACTIVE DB:", mongoose.connection.name);
-        console.log("DEBUG ACTIVE COLLECTIONS:", collections.map((c) => c.name));
+        log("BIN", `DB connected | ${mongoose.connection.name}`);
       } catch (err) {
-        console.error("Error reading DB:", err);
+        log("ERROR", `❗ ${err.message}`);
       }
     });
 
-    const options = {};
-    if (process.env.MONGO_DB_NAME) {
-      options.dbName = process.env.MONGO_DB_NAME;
-    }
+    const options = {
+      dbName: process.env.MONGO_DB_NAME || "smartbin_dev"
+    };
 
     await mongoose.connect(process.env.MONGO_URI, options);
-    console.log("MongoDB connected successfully.");
+    await ensureDefaultRoles(Role);
+    log("BIN", "Default roles ensured | admin, supervisor, garbage_collector");
   } catch (error) {
-    console.error("MongoDB connection failed:", error.message);
+    log("ERROR", `❗ ${error.message}`);
     process.exit(1);
   }
 };

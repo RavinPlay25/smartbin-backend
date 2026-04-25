@@ -1,6 +1,7 @@
 import User from "../models/User.js";
 import Log from "../models/Log.js";
 import Bin from "../models/Bin.js";
+import { log } from "../utils/logger.js";
 
 const REQUIRED_PERMISSION = "toggle_service_mode";
 
@@ -40,7 +41,7 @@ const processRFIDScan = async ({ uid, bin_id }) => {
     reason = `System error: ${error.message}`;
   }
 
-  const log = new Log({
+  const logEntry = new Log({
     bin_id,
     topic: "smartbin/rfid",
     event: REQUIRED_PERMISSION,
@@ -52,15 +53,8 @@ const processRFIDScan = async ({ uid, bin_id }) => {
     timestamp: new Date(),
   });
 
-  await log.save();
-
-  const count = await Log.countDocuments();
-  console.log("DEBUG LOG COUNT:", count);
-  console.log("DEBUG LOG COLLECTION:", Log.collection.name);
-  console.log("DEBUG DB NAME:", Log.db.name);
-
-  const latest = await Log.findOne().sort({ timestamp: -1 }).lean();
-  console.log("DEBUG LATEST LOG:", latest);
+  await logEntry.save();
+  log("RFID", `${decision === "allow" ? "✅ Granted" : "❌ Denied"} | UID: ${uid} | Reason: ${reason}`);
 
   return {
     uid,

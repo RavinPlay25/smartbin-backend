@@ -3,6 +3,8 @@ import Log from "../models/Log.js";
 import Bin from "../models/Bin.js";
 import User from "../models/User.js";
 import Role from "../models/Role.js";
+import { canonicalizeRole, resolveRoleDoc } from "../utils/roleUtils.js";
+import { log } from "../utils/logger.js";
 
 const SUB_TOPICS = [
   "smartbin/heartbeat",
@@ -14,11 +16,13 @@ const SUB_TOPICS = [
 let handlerInitialized = false;
 
 const handleHeartbeat = async (data) => {
-  console.log("Heartbeat received:", data);
+  const binId = data?.bin || "unknown";
+  const status = data?.status || "unknown";
+  log("MQTT", `📡 Heartbeat | ${binId} | ${status}`);
 
   try {
-    const updated = await Bin.findOneAndUpdate(
-      { bin_id: data.bin },
+    await Bin.findOneAndUpdate(
+      { bin_id: binId },
       {
         $set: {
           status: "online",
@@ -30,82 +34,54 @@ const handleHeartbeat = async (data) => {
         upsert: true
       }
     );
-
-    console.log("? Bin heartbeat updated:", updated.bin_id);
   } catch (err) {
-    console.error("? Heartbeat update failed:", err);
+    log("ERROR", `❗ ${err.message}`);
   }
 };
 
 const handleAccess = async (data) => {
-  console.log("DEBUG ACCESS RECEIVED:", data);
-
   try {
     if (data.event === "service_mode_enabled" || data.event === "service_mode_disabled") {
       const nextServiceMode = data.event === "service_mode_enabled";
+      const binId = data?.bin || "unknown";
+      const source = data?.source || "device";
 
       await Bin.findOneAndUpdate(
-        { bin_id: data.bin },
+        { bin_id: binId },
         { $set: { service_mode: nextServiceMode } },
         { new: true, upsert: true }
       );
 
-      console.log(`Service mode state updated: ${nextServiceMode}`);
+      log("BIN", `🔄 Service Mode ${nextServiceMode ? "ON" : "OFF"} | ${binId} | Source: ${source}`);
     }
 
-    const log = new Log({
+    await Log.create({
       bin_id: data.bin,
       topic: "smartbin/access",
       event: data.event,
       status: "received",
       timestamp: new Date()
     });
-
-    console.log("DEBUG BEFORE SAVE:", log);
-
-    const saved = await log.save();
-
-    console.log("? LOG SAVED:", saved);
-
-    const count = await Log.countDocuments();
-    console.log("DEBUG LOG COUNT:", count);
-    console.log("DEBUG LOG COLLECTION:", Log.collection.name);
-    console.log("DEBUG DB NAME:", Log.db.name);
-
-    const latest = await Log.findOne().sort({ timestamp: -1 }).lean();
-    console.log("DEBUG LATEST LOG:", latest);
   } catch (err) {
-    console.error("? LOG SAVE FAILED:", err);
+    log("ERROR", `❗ ${err.message}`);
   }
 };
 
 const handleEvents = async (data) => {
-  console.log("DEBUG EVENT RECEIVED:", data);
-
   try {
-    const log = new Log({
+    if (data?.event === "tamper_detected") {
+      log("ALERT", `🚨 Tamper detected | ${data?.bin || "unknown"}`);
+    }
+
+    await Log.create({
       bin_id: data.bin,
       topic: "smartbin/events",
       event: data.event,
       status: "received",
       timestamp: new Date()
     });
-
-    console.log("DEBUG BEFORE SAVE:", log);
-
-    const saved = await log.save();
-
-    console.log("? LOG SAVED:", saved);
-
-    const count = await Log.countDocuments();
-    console.log("DEBUG LOG COUNT:", count);
-    console.log("DEBUG LOG COLLECTION:", Log.collection.name);
-    console.log("DEBUG DB NAME:", Log.db.name);
-
-    const latest = await Log.findOne().sort({ timestamp: -1 }).lean();
-    console.log("DEBUG LATEST LOG:", latest);
   } catch (err) {
-    console.error("? LOG SAVE FAILED:", err);
+    log("ERROR", `❗ ${err.message}`);
   }
 };
 
@@ -114,16 +90,14 @@ const publishRfidResponse = (client, binId, payload) => {
 
   client.publish(responseTopic, JSON.stringify(payload), { qos: 0 }, (error) => {
     if (error) {
-      console.error("RFID response publish failed:", error.message);
-      return;
+      log("ERROR", `❗ ${error.message}`);
     }
-
-    console.log("RFID response published:", responseTopic, payload);
   });
 };
 
 const saveRfidLog = async ({ binId, status, uid, user, role, reason }) => {
   await Log.create({
+    rfid_uid: uid,
     bin_id: binId || "unknown",
     topic: "smartbin/rfid",
     event: "rfid_request",
@@ -137,13 +111,12 @@ const saveRfidLog = async ({ binId, status, uid, user, role, reason }) => {
 };
 
 const handleRfid = async (client, data) => {
-  console.log("RFID request received:", data);
-
   const binId = data?.bin;
   const uid = data?.uid;
   const requestedAction = data?.requested_action || "toggle_service_mode";
+  void requestedAction;
 
-  const deny = async ({ reason, user, role }) => {
+  const deny = async ({ reason, user, role, saveDeniedLog = true }) => {
     const deniedPayload = {
       uid,
       bin: binId,
@@ -152,17 +125,19 @@ const handleRfid = async (client, data) => {
       reason
     };
 
-    console.log("RFID denied:", deniedPayload);
     publishRfidResponse(client, binId, deniedPayload);
+    log("RFID", `❌ Denied | UID: ${uid || "unknown"} | Reason: ${reason}`);
 
-    await saveRfidLog({
-      binId,
-      status: "denied",
-      uid,
-      user,
-      role,
-      reason
-    });
+    if (saveDeniedLog) {
+      await saveRfidLog({
+        binId,
+        status: "denied",
+        uid,
+        user,
+        role,
+        reason
+      });
+    }
   };
 
   try {
@@ -181,7 +156,18 @@ const handleRfid = async (client, data) => {
     }
 
     if (!user) {
-      await deny({ reason: "unauthorized" });
+      await Log.create({
+        rfid_uid: normalizedUid,
+        bin_id: binId || "unknown",
+        topic: "smartbin/rfid",
+        event: "rfid_request",
+        status: "pending",
+        reason: "awaiting_admin_approval",
+        timestamp: new Date()
+      });
+
+      log("RFID", `⏳ Pending | UID: ${normalizedUid} | Awaiting approval`);
+      await deny({ reason: "pending_approval", saveDeniedLog: false });
       return;
     }
 
@@ -190,23 +176,13 @@ const handleRfid = async (client, data) => {
       return;
     }
 
-    console.log("DEBUG USER FOUND:", user);
-    console.log("DEBUG USER ROLE:", user.role);
-
-    let role = await Role.findById(user.role);
-
-    if (!role) {
-      role = await Role.findOne({ _id: user.role });
-    }
-
-    console.log("DEBUG ROLE FOUND:", role);
-
+    const role = await resolveRoleDoc(Role, user.role);
     if (!role) {
       await deny({ reason: "role_not_found", user: user.name });
       return;
     }
 
-    const roleName = String(role._id || role.name || "").toLowerCase();
+    const roleName = canonicalizeRole(role._id || user.role);
     const bin = await Bin.findOne({ bin_id: binId });
 
     if (!bin) {
@@ -215,8 +191,8 @@ const handleRfid = async (client, data) => {
     }
 
     const allowedRoles = Array.isArray(bin.allowed_roles) ? bin.allowed_roles : [];
-    const allowedAsStrings = allowedRoles.map((value) => String(value).toLowerCase());
-    const userRoleId = String(user.role).toLowerCase();
+    const allowedAsStrings = allowedRoles.map((value) => canonicalizeRole(value));
+    const userRoleId = canonicalizeRole(user.role);
 
     const roleAllowed =
       allowedAsStrings.length === 0 ||
@@ -227,8 +203,6 @@ const handleRfid = async (client, data) => {
       await deny({ reason: "role_not_allowed_for_bin", user: user.name, role: roleName });
       return;
     }
-
-    void requestedAction;
 
     const serviceMode = Boolean(bin.service_mode);
     let action = "none";
@@ -256,8 +230,8 @@ const handleRfid = async (client, data) => {
       reason: "authorized"
     };
 
-    console.log("RFID granted:", grantedPayload);
     publishRfidResponse(client, binId, grantedPayload);
+    log("RFID", `✅ Granted | UID: ${normalizedUid} | Role: ${roleName}`);
 
     await saveRfidLog({
       binId,
@@ -268,7 +242,7 @@ const handleRfid = async (client, data) => {
       reason: "authorized"
     });
   } catch (err) {
-    console.error("RFID handler error:", err);
+    log("ERROR", `❗ ${err.message}`);
     await deny({ reason: "unauthorized" });
   }
 };
@@ -285,19 +259,18 @@ const setupMQTTHandler = () => {
   client.on("connect", () => {
     client.subscribe(SUB_TOPICS, (error) => {
       if (error) {
-        console.error("Failed to subscribe to MQTT topics:", error.message);
+        log("ERROR", `❗ ${error.message}`);
         return;
       }
 
-      console.log("Subscribed to MQTT topics:", SUB_TOPICS.join(", "));
+      log("MQTT", `📡 Subscribed | ${SUB_TOPICS.join(", ")}`);
     });
   });
 
   client.on("message", async (topic, message) => {
     try {
       const data = JSON.parse(message.toString());
-
-      console.log("Incoming MQTT:", topic, data);
+      log("MQTT", `📡 ${topic} | ${JSON.stringify(data)}`);
 
       switch (topic) {
         case "smartbin/heartbeat":
@@ -317,10 +290,10 @@ const setupMQTTHandler = () => {
           break;
 
         default:
-          console.log("Unknown topic:", topic);
+          break;
       }
     } catch (err) {
-      console.error("MQTT message error:", err);
+      log("ERROR", `❗ ${err.message}`);
     }
   });
 

@@ -6,6 +6,9 @@ import mongoose from "mongoose";
 import connectDB from "./config/db.js";
 import setupMQTTHandler from "./mqtt/mqttHandler.js";
 import apiRoutes from "./routes/api.js";
+import rfidRoutes from "./routes/rfidRoutes.js";
+import userRoutes from "./routes/userRoutes.js";
+import { log } from "./utils/logger.js";
 
 dotenv.config();
 
@@ -14,6 +17,9 @@ app.use(cors());
 app.use(morgan("dev"));
 app.use(express.json());
 app.use("/api", apiRoutes);
+app.use("/api/users", userRoutes);
+app.use("/api/rfid", rfidRoutes);
+log("BIN", "Routes mounted | /api, /api/users, /api/rfid");
 
 app.get("/", (req, res) => {
   res.send("API Running");
@@ -45,7 +51,7 @@ const startServer = async () => {
   setupMQTTHandler();
 
   app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
+    log("BIN", `Server running on port ${PORT}`);
   });
 };
 

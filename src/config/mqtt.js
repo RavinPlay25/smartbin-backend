@@ -1,4 +1,5 @@
-﻿import mqtt from "mqtt";
+import mqtt from "mqtt";
+import { log } from "../utils/logger.js";
 
 let mqttClient;
 
@@ -11,31 +12,31 @@ const connectMQTT = () => {
 
   mqttClient = mqtt.connect(brokerUrl, {
     reconnectPeriod: 3000,
-    connectTimeout: 10000,
+    connectTimeout: 10000
   });
 
   mqttClient.on("connect", () => {
-    console.log(`MQTT connected to ${brokerUrl}`);
+    log("MQTT", `📡 Connected | ${brokerUrl}`);
   });
 
   mqttClient.on("reconnect", () => {
-    console.log("MQTT reconnecting...");
+    log("MQTT", "📡 Reconnecting...");
   });
 
   mqttClient.on("offline", () => {
-    console.warn("MQTT client is offline");
+    log("MQTT", "📡 Client offline");
   });
 
   mqttClient.on("close", () => {
-    console.warn("MQTT connection closed");
+    log("MQTT", "📡 Connection closed");
   });
 
   mqttClient.on("disconnect", (packet) => {
-    console.warn("MQTT disconnected:", packet?.reasonCode ?? "unknown");
+    log("MQTT", `📡 Disconnected | reason: ${packet?.reasonCode ?? "unknown"}`);
   });
 
   mqttClient.on("error", (error) => {
-    console.error("MQTT connection error:", error.message);
+    log("ERROR", `❗ ${error.message}`);
   });
 
   return mqttClient;
