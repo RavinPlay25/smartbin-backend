@@ -4,6 +4,7 @@ import morgan from "morgan";
 import apiRoutes from "./routes/api.js";
 import rfidRoutes from "./routes/rfidRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
+import chatRoutes from "./routes/chatRoutes.js";
 import { log } from "./utils/logger.js";
 
 const app = express();
@@ -15,7 +16,8 @@ app.use(express.json());
 app.use("/api", apiRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/rfid", rfidRoutes);
-log("BIN", "Routes mounted | /api, /api/users, /api/rfid");
+app.use("/api/chat", chatRoutes);
+log("BIN", "Routes mounted | /api, /api/users, /api/rfid, /api/chat");
 
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok" });

@@ -8,6 +8,7 @@ import setupMQTTHandler from "./mqtt/mqttHandler.js";
 import apiRoutes from "./routes/api.js";
 import rfidRoutes from "./routes/rfidRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
+import chatRoutes from "./routes/chatRoutes.js";
 import { log } from "./utils/logger.js";
 
 dotenv.config();
@@ -19,7 +20,8 @@ app.use(express.json());
 app.use("/api", apiRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/rfid", rfidRoutes);
-log("BIN", "Routes mounted | /api, /api/users, /api/rfid");
+app.use("/api/chat", chatRoutes);
+log("BIN", "Routes mounted | /api, /api/users, /api/rfid, /api/chat");
 
 app.get("/", (req, res) => {
   res.send("API Running");
